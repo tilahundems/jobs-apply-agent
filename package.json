@@ -23,6 +23,7 @@
     "test:integration": "pnpm build && node libs/db/scripts/test-database.mjs",
     "test:e2e": "pnpm build && node libs/db/scripts/test-database.mjs e2e",
     "web:preview": "pnpm --filter @et/web preview --port 3001",
+    "mini": "node scripts/mini.mjs",
     "mini:app": "node scripts/mini-app.mjs"
   },
   "devDependencies": {
