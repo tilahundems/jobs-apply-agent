@@ -49,9 +49,16 @@ Thumbs.db
 .setup-complete
 
 # SQLite database files
-data/
 *.db
 *.db-journal
+*.db-wal
+*.db-shm
+# The scanned postings, profile and channels travel with the repo as one
+# snapshot, so a fresh clone opens on the same data instead of an empty list.
+!data/job-apply-agent.db
+# Browser profiles written by `pnpm apply:login` keep live sign-in cookies.
+data/browser-profile/
+data/browser-profile-*/
 
 # Local tunnel binary used for the Telegram mini app
 .tools/
