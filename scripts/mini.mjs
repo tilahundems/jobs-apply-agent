@@ -173,8 +173,44 @@ if (await isUp(webPort)) {
 }
 
 const previous = urlInEnv()
-console.log("\nOpening the tunnel…")
-const tunnel = start(process.execPath, ["scripts/mini-app.mjs", webPort])
+let url = null
+let tunnel = null
+
+/**
+ * Quick tunnels sometimes refuse to start — Cloudflare rate-limits them per
+ * address, and a leftover cloudflared holds the metrics port — so a dead
+ * attempt is retried instead of ending the whole run.
+ */
+for (let attempt = 1; attempt <= 3 && !url; attempt++) {
+  if (attempt > 1) {
+    console.log(`\nThe tunnel did not stay up; trying again (${attempt} of 3)…`)
+    await sleep(3_000)
+  } else {
+    console.log("\nOpening the tunnel…")
+  }
+  if (windows)
+    spawnSync("taskkill", ["/IM", "cloudflared.exe", "/F"], { stdio: "ignore" })
+  const child = start(process.execPath, ["scripts/mini-app.mjs", webPort])
+  tunnel = child
+  for (let tick = 0; tick < 90 && !url; tick++) {
+    const current = urlInEnv()
+    if (current && current !== previous && (await answers(current))) {
+      url = current
+      break
+    }
+    if (child.exitCode !== null) break
+    await sleep(1_000)
+  }
+  if (!url) stop(child)
+}
+
+if (!url) {
+  console.error(
+    "The tunnel never published a working address. Check the internet connection, then run pnpm mini again."
+  )
+  shutdown(1)
+}
+
 tunnel.on("exit", (code) => {
   console.error(
     `\nThe tunnel stopped (${code}); that address is no longer live.`
@@ -182,21 +218,9 @@ tunnel.on("exit", (code) => {
   shutdown(code ?? 1)
 })
 
-let url = previous
-for (let attempt = 0; attempt < 90; attempt++) {
-  const current = urlInEnv()
-  if (current && current !== previous && (await answers(current))) {
-    url = current
-    break
-  }
-  await sleep(1_000)
-}
-if (url === previous) {
-  console.error("The tunnel did not publish a working address; see above.")
-  shutdown(1)
-}
-
-console.log(`\nReady: ${url}\nStarting the API, which now trusts that address…\n`)
+console.log(
+  `\nReady: ${url}\nStarting the API, which now trusts that address…\n`
+)
 const api = pnpmRun(["dev:api"])
 api.on("exit", (code) => {
   console.error(`\nThe API stopped (${code}).`)
