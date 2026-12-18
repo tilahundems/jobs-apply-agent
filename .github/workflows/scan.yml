@@ -12,8 +12,46 @@ jobs:
   scan:
     runs-on: ubuntu-latest
     steps:
+      # A missing secret used to fail as a bare curl error in one second. Name
+      # the missing secret here so the run log says what to fix.
+      - name: Check repository secrets
+        env:
+          API_URL: ${{ secrets.API_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          missing=0
+          if [ -z "$API_URL" ]; then
+            echo "::error::Repository secret API_URL is missing. Set it to the deployed API origin, for example https://your-service.onrender.com"
+            missing=1
+          fi
+          if [ -z "$CRON_SECRET" ]; then
+            echo "::error::Repository secret CRON_SECRET is missing. Set it to the same value as CRON_SECRET in the server environment."
+            missing=1
+          fi
+          exit "$missing"
+
       # Also wakes a sleeping free instance, which runs no timers of its own.
-      - run: |
-          curl -fsS --max-time 180 --retry 2 --retry-delay 10 \
-            -X POST "${{ secrets.API_URL }}/api/v1/cron/scan" \
-            -H "x-cron-secret: ${{ secrets.CRON_SECRET }}"
+      - name: Trigger scan
+        env:
+          API_URL: ${{ secrets.API_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          url="${API_URL%/}/api/v1/cron/scan"
+          body=$(mktemp)
+          if ! code=$(curl -sS --max-time 180 --retry 2 --retry-delay 10 \
+            -o "$body" -w "%{http_code}" \
+            -X POST "$url" \
+            -H "x-cron-secret: $CRON_SECRET"); then
+            echo "::error::Could not reach $url. Check API_URL and that the server is up."
+            exit 1
+          fi
+          echo "POST $url answered HTTP $code"
+          cat "$body"
+          echo
+          case "$code" in
+            200) ;;
+            401) echo "::error::The server rejected CRON_SECRET. The GitHub secret and the server value must be the same."; exit 1 ;;
+            503) echo "::error::The server has no CRON_SECRET set. Add it in the host environment and redeploy."; exit 1 ;;
+            404) echo "::error::Route not found. Check API_URL has no path and the server runs the current code."; exit 1 ;;
+            *) echo "::error::Scan endpoint answered HTTP $code."; exit 1 ;;
+          esac
