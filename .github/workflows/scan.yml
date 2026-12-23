@@ -11,6 +11,9 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
+    # A sleeping free instance needs about a minute to boot, and the scan runs
+    # after that. Keep the job longer than one curl attempt.
+    timeout-minutes: 10
     steps:
       # A missing secret used to fail as a bare curl error in one second. Name
       # the missing secret here so the run log says what to fix.
@@ -38,7 +41,7 @@ jobs:
         run: |
           url="${API_URL%/}/api/v1/cron/scan"
           body=$(mktemp)
-          if ! code=$(curl -sS --max-time 180 --retry 2 --retry-delay 10 \
+          if ! code=$(curl -sS --max-time 300 --retry 2 --retry-delay 10 \
             -o "$body" -w "%{http_code}" \
             -X POST "$url" \
             -H "x-cron-secret: $CRON_SECRET"); then
