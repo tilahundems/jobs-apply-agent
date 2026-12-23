@@ -1,19 +1,25 @@
 name: Scan channels
 on:
   schedule:
-    # GitHub's schedule can lag by several minutes; a 10-minute request is a
-    # fresh-enough feed without spending the free minutes on noise.
-    - cron: "*/10 * * * *"
+    # Backup only. GitHub's timer drifts by hours, so the job below loops on its
+    # own and restarts itself through workflow_run when its window ends.
+    - cron: "*/30 * * * *"
   workflow_dispatch:
+  workflow_run:
+    workflows: ["Scan channels"]
+    types:
+      - completed
 concurrency:
   group: scan-channels
   cancel-in-progress: false
 jobs:
   scan:
     runs-on: ubuntu-latest
-    # A sleeping free instance needs about a minute to boot, and the scan runs
-    # after that. Keep the job longer than one curl attempt.
-    timeout-minutes: 10
+    # Chain only after a run that succeeded, so a broken config cannot spin.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    # GitHub cuts a hosted job at 6 hours. The loop runs for 5.5 hours and the
+    # next run starts at once when this one ends.
+    timeout-minutes: 350
     steps:
       # A missing secret used to fail as a bare curl error in one second. Name
       # the missing secret here so the run log says what to fix.
@@ -34,28 +40,35 @@ jobs:
           exit "$missing"
 
       # Also wakes a sleeping free instance, which runs no timers of its own.
-      - name: Trigger scan
+      # This repeats every 10 minutes for 5.5 hours, then the workflow_run
+      # trigger starts the next run.
+      - name: Scan every 10 minutes
         env:
           API_URL: ${{ secrets.API_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
           url="${API_URL%/}/api/v1/cron/scan"
-          body=$(mktemp)
-          if ! code=$(curl -sS --max-time 300 --retry 2 --retry-delay 10 \
-            -o "$body" -w "%{http_code}" \
-            -X POST "$url" \
-            -H "x-cron-secret: $CRON_SECRET"); then
-            echo "::error::Could not reach $url. Check API_URL and that the server is up."
-            exit 1
-          fi
-          echo "POST $url answered HTTP $code"
-          cat "$body"
-          echo
-          case "$code" in
-            # Nest answers a POST with 201, so both count as a started scan.
-            200 | 201) ;;
-            401) echo "::error::The server rejected CRON_SECRET. The GitHub secret and the server value must be the same."; exit 1 ;;
-            503) echo "::error::The server has no CRON_SECRET set. Add it in the host environment and redeploy."; exit 1 ;;
-            404) echo "::error::Route not found. Check API_URL has no path and the server runs the current code."; exit 1 ;;
-            *) echo "::error::Scan endpoint answered HTTP $code."; exit 1 ;;
-          esac
+          end=$(( $(date +%s) + 5 * 3600 + 30 * 60 ))
+          while [ "$(date +%s)" -lt "$end" ]; do
+            body=$(mktemp)
+            if ! code=$(curl -sS --max-time 300 --retry 2 --retry-delay 10 \
+              -o "$body" -w "%{http_code}" \
+              -X POST "$url" \
+              -H "x-cron-secret: $CRON_SECRET"); then
+              echo "::warning::Could not reach $url. Will try again."
+            else
+              echo "$(date -u +%H:%M:%S) POST $url answered HTTP $code"
+              cat "$body"
+              echo
+              case "$code" in
+                # Nest answers a POST with 201, so both count as a started scan.
+                200 | 201) ;;
+                401) echo "::error::The server rejected CRON_SECRET. The GitHub secret and the server value must be the same."; exit 1 ;;
+                503) echo "::error::The server has no CRON_SECRET set. Add it in the host environment and redeploy."; exit 1 ;;
+                404) echo "::error::Route not found. Check API_URL has no path and the server runs the current code."; exit 1 ;;
+                *) echo "::warning::Scan endpoint answered HTTP $code." ;;
+              esac
+            fi
+            [ "$(date +%s)" -lt "$end" ] && sleep 600
+          done
+          echo "Loop window ended. The next run starts when this one completes."
