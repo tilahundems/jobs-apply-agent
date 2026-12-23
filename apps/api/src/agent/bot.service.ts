@@ -1,5 +1,16 @@
 import type { JobStatusInput } from "@et/contracts"
-import { botMessage, db, jobPost, tenantWhere, user } from "@et/db"
+import {
+  botMessage,
+  db,
+  jobPost,
+  member,
+  rootDb,
+  SINGLE_TENANT_ID,
+  tenantWhere,
+  user,
+  userRole,
+  withTenantContext,
+} from "@et/db"
 import {
   HttpException,
   Inject,
@@ -7,7 +18,17 @@ import {
   Logger,
   type OnModuleDestroy,
 } from "@nestjs/common"
-import { and, count, desc, eq, like, lt, sql } from "drizzle-orm"
+import {
+  and,
+  count,
+  desc,
+  eq,
+  exists,
+  isNotNull,
+  like,
+  lt,
+  sql,
+} from "drizzle-orm"
 import { env } from "../env.js"
 import { JobsService } from "./jobs.service.js"
 import { RemindersService } from "./reminders.service.js"
@@ -121,8 +142,9 @@ export function pageLabel(page: number, pages: number, total: number) {
 /**
  * Reads and answers messages as a bot of its own, so the reminder bot stays a
  * one-way notifier and the agent is usable from a phone without the web app.
- * Long polling is used on purpose: it needs no public HTTPS endpoint. Only the
- * configured chat may talk to it.
+ * Long polling is used on purpose: it needs no public HTTPS endpoint. Only a
+ * chat an approved account linked in Profile — or the owner's chat — may talk
+ * to it, and each answer comes from that account's own workspace.
  */
 @Injectable()
 export class BotService implements OnModuleDestroy {
@@ -137,7 +159,7 @@ export class BotService implements OnModuleDestroy {
   ) {}
 
   get enabled() {
-    return Boolean(env.TELEGRAM_AGENT_BOT_TOKEN && this.allowedChats().size > 0)
+    return Boolean(env.TELEGRAM_AGENT_BOT_TOKEN)
   }
 
   /** Every call goes to the command bot's token, never the reminder bot's. */
@@ -159,7 +181,7 @@ export class BotService implements OnModuleDestroy {
     if (!this.enabled || this.running) return
     this.running = true
     this.stopped = false
-    this.logger.log("Listening for commands in the authorized chat.")
+    this.logger.log("Listening for commands from linked accounts.")
     void this.forgetOldMessages()
     void this.publishMenuButton()
     void this.loop()
@@ -207,41 +229,98 @@ export class BotService implements OnModuleDestroy {
     return updates
   }
 
+  /** The owner's chat: the first id in TELEGRAM_CHAT_ID. */
+  private get ownerChat() {
+    return telegramChatIds(env.TELEGRAM_CHAT_ID)[0] ?? ""
+  }
+
   /**
-   * Every id in TELEGRAM_CHAT_ID (the owner's came first) plus any extra ids in
-   * TELEGRAM_ALLOWED_CHAT_IDS. Commands work for all of them.
+   * Every chat the bot answers: the ids in TELEGRAM_CHAT_ID and
+   * TELEGRAM_ALLOWED_CHAT_IDS, plus the chats accounts linked in Profile.
    */
-  private allowedChats() {
-    return new Set(
-      telegramChatIds(env.TELEGRAM_CHAT_ID, env.TELEGRAM_ALLOWED_CHAT_IDS)
-    )
+  private async allowedChats() {
+    const linked = await db
+      .select({ chatId: user.telegramChatId })
+      .from(user)
+      .where(isNotNull(user.telegramChatId))
+    return new Set([
+      ...telegramChatIds(env.TELEGRAM_CHAT_ID, env.TELEGRAM_ALLOWED_CHAT_IDS),
+      ...linked.flatMap((row) => (row.chatId ? [row.chatId] : [])),
+    ])
+  }
+
+  /**
+   * The account a chat belongs to. A chat linked in Profile works in that
+   * account's own workspace, and every answer and notification is scoped to
+   * it. The owner's chat keeps the install's workspace, which is where data
+   * created before accounts had workspaces lives.
+   */
+  private async chatAccount(chatId: number) {
+    // A pending account has no role yet, so it has no workspace to serve.
+    const [row] = await db
+      .select({ userId: user.id, organizationId: member.organizationId })
+      .from(user)
+      .leftJoin(member, eq(member.userId, user.id))
+      .where(
+        and(
+          eq(user.telegramChatId, String(chatId)),
+          exists(
+            db
+              .select({ userId: userRole.userId })
+              .from(userRole)
+              .where(eq(userRole.userId, user.id))
+          )
+        )
+      )
+      .limit(1)
+
+    if (row) {
+      return {
+        userId: row.userId,
+        organizationId: row.organizationId ?? SINGLE_TENANT_ID,
+      }
+    }
+
+    if (String(chatId) === this.ownerChat) {
+      return { userId: null, organizationId: SINGLE_TENANT_ID }
+    }
+
+    return null
   }
 
   private async handle(update: TelegramUpdate) {
     const chatId =
       update.message?.chat.id ?? update.callback_query?.message?.chat.id
     if (chatId === undefined) return
-    if (!this.allowedChats().has(String(chatId))) {
-      // Say the id so the owner can allowlist it without reading logs.
+    const account = await this.chatAccount(chatId)
+    if (!account) {
+      // Say the id so it can be linked without reading logs.
       await this.reply(
         chatId,
-        `This bot is private. Your chat id is <code>${chatId}</code> — give it to the owner and they can add it.`
+        `This bot only serves linked accounts. Your chat id is <code>${chatId}</code> — open the app, go to Profile → Closing-date reminders, paste it in "Your Telegram chat id", then save.`
       )
       return
     }
+
+    // Everything the chat asks for belongs to its own workspace only, so one
+    // account never reads or edits another account's postings.
+    // The plain handle, not the tenant proxy: withTenantContext keeps what it
+    // is given as the transaction, and the proxy would then read itself.
+    const run = <T>(work: () => Promise<T>) =>
+      withTenantContext(rootDb, account.organizationId, work)
 
     if (update.callback_query) {
       const callback = update.callback_query
       const [action, id] = (callback.data ?? "").split(":")
       if (action === "applied" && id) {
-        const job = await this.botApply(id)
+        const job = await run(() => this.botApply(id, account.userId))
         await this.reply(
           chatId,
           `Marked applied: <b>${escapeHtml(job.title ?? "posting")}</b>`
         )
       }
       if (action === "view" && id) {
-        const job = await this.findJob(id)
+        const job = await run(() => this.findJob(id))
         await this.reply(
           chatId,
           job ? formatJobCard(job) : "No posting matches that id.",
@@ -250,7 +329,9 @@ export class BotService implements OnModuleDestroy {
       }
       if (action === "jobs") {
         // The pager edits the list in place instead of stacking messages.
-        await this.sendJobs(chatId, id ?? "", callback.message?.message_id)
+        await run(() =>
+          this.sendJobs(chatId, id ?? "", callback.message?.message_id)
+        )
       }
       // A button that took too long to answer must not undo the work above.
       await this.call("answerCallbackQuery", {
@@ -272,15 +353,17 @@ export class BotService implements OnModuleDestroy {
         await this.sendOpenApp(chatId)
         return
       case "closing":
-        return await this.sendClosing(chatId)
+        return await run(() => this.sendClosing(chatId))
       case "jobs":
-        return await this.sendJobs(chatId, parsed.args)
+        return await run(() => this.sendJobs(chatId, parsed.args))
       case "job":
-        return await this.sendJob(chatId, parsed.args)
+        return await run(() => this.sendJob(chatId, parsed.args))
       case "applied":
-        return await this.sendApplied(chatId, parsed.args)
+        return await run(() =>
+          this.sendApplied(chatId, parsed.args, account.userId)
+        )
       case "scan":
-        return await this.sendScan(chatId)
+        return await run(() => this.sendScan(chatId))
       case "clear":
         return await this.sendClear(chatId)
       case "app":
@@ -389,13 +472,17 @@ export class BotService implements OnModuleDestroy {
     await this.reply(chatId, formatJobCard(job), [cardButtons(job)])
   }
 
-  private async sendApplied(chatId: number, args: string) {
+  private async sendApplied(
+    chatId: number,
+    args: string,
+    userId: string | null
+  ) {
     const ref = args.trim().split(/\s+/)[0]
     if (!ref || !isJobRef(ref)) {
       await this.reply(chatId, "Usage: <code>/applied &lt;id&gt;</code>")
       return
     }
-    const job = await this.botApply(ref)
+    const job = await this.botApply(ref, userId)
     await this.reply(
       chatId,
       `Marked applied: <b>${escapeHtml(job.title ?? "posting")}</b>`
@@ -417,20 +504,33 @@ export class BotService implements OnModuleDestroy {
 
   /**
    * Puts the web app behind the persistent menu button beside the chat box, so
-   * the full console is one tap away from any chat.
+   * the full console is one tap away from any chat. Telegram stores a button
+   * per chat as well as a default, and the per-chat one wins; a local tunnel
+   * helper sets that per-chat button, so it is written for every allowed chat
+   * too — otherwise a dead tunnel address outlives the deploy that replaced it.
    */
   private async publishMenuButton() {
     const url = env.TELEGRAM_WEBAPP_URL
     if (!url) return
-    await this.call("setChatMenuButton", {
-      menu_button: {
-        type: "web_app",
-        text: "Open app",
-        web_app: { url },
-      },
-    }).catch((error) =>
-      this.logger.warn(`Menu button unchanged: ${describe(error)}`)
-    )
+    const button = {
+      type: "web_app" as const,
+      text: "Open app",
+      web_app: { url },
+    }
+    const chats: Array<number | undefined> = [
+      undefined,
+      ...Array.from(await this.allowedChats(), Number),
+    ]
+    for (const chatId of chats) {
+      await this.call("setChatMenuButton", {
+        ...(chatId === undefined ? {} : { chat_id: chatId }),
+        menu_button: button,
+      }).catch((error) =>
+        this.logger.warn(
+          `Menu button unchanged${chatId === undefined ? "" : ` for ${chatId}`}: ${describe(error)}`
+        )
+      )
+    }
   }
 
   /** A tappable card that opens the mini app inside Telegram. */
@@ -495,17 +595,11 @@ export class BotService implements OnModuleDestroy {
       .catch(() => undefined)
   }
 
-  private async botApply(ref: string) {
+  private async botApply(ref: string, userId: string | null) {
     const job = await this.findJob(ref)
     if (!job) throw new Error("No posting matches that id.")
-    const [actor] = await db.select({ id: user.id }).from(user).limit(1)
     const input: JobStatusInput = { status: "applied" }
-    await this.jobs.setStatus(
-      actor?.id ?? "telegram",
-      job.id,
-      input,
-      sql`1 = 1`
-    )
+    await this.jobs.setStatus(userId ?? "telegram", job.id, input, sql`1 = 1`)
     return job
   }
 

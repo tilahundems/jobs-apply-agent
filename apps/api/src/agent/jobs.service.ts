@@ -5,9 +5,12 @@ import {
   type CandidateProfile,
   candidateProfile,
   db,
+  deadlineReminder,
   jobPost,
   requiredOrganizationId,
+  rootDb,
   tenantWhere,
+  withTenantContext,
 } from "@et/db"
 import { HttpStatus, Inject, Injectable, Logger } from "@nestjs/common"
 import {
@@ -19,6 +22,7 @@ import {
   inArray,
   lt,
   max,
+  notInArray,
   or,
   type SQL,
   sql,
@@ -37,7 +41,7 @@ import { scoreJob } from "./match.js"
 import { isDeadlinePassed, parseJob } from "./parse.js"
 import { type NewPosting, RemindersService } from "./reminders.service.js"
 import { tailorApplication } from "./tailor.js"
-import { fetchChannelPosts } from "./telegram-source.js"
+import { channelHandle, fetchChannelPosts } from "./telegram-source.js"
 
 export type IngestSummary = {
   channels: number
@@ -136,6 +140,12 @@ export class JobsService {
         likeMatches(jobPost.channel, query.search)
       )
       if (search) filters.push(search)
+    }
+
+    // The list is what is still open to act on. A posting the user applied to
+    // or dismissed leaves it; the status filter still brings either back.
+    if (!query.filter.some((rule) => rule.field === "status")) {
+      filters.push(notInArray(jobPost.status, ["applied", "dismissed"]))
     }
 
     for (const rule of query.filter) {
@@ -396,6 +406,37 @@ export class JobsService {
   }
 
   /**
+   * Drops the postings of channels the profile no longer lists. Removing a
+   * channel stops the scan reading it, so its postings must not stay in the
+   * list either; the reminders queued for them are deleted first because
+   * SQLite does not enforce the cascade for remote writes.
+   */
+  async dropUnwatched(channels: string[]) {
+    const watched = channels.map(channelHandle).filter(Boolean)
+    if (watched.length === 0) return { dropped: 0 }
+
+    const dropped = await db
+      .delete(jobPost)
+      .where(
+        and(
+          tenantWhere(jobPost.organizationId),
+          notInArray(jobPost.channel, watched)
+        )
+      )
+      .returning({ id: jobPost.id })
+    if (dropped.length === 0) return { dropped: 0 }
+
+    await db.delete(deadlineReminder).where(
+      inArray(
+        deadlineReminder.jobPostId,
+        dropped.map((row) => row.id)
+      )
+    )
+
+    return { dropped: dropped.length }
+  }
+
+  /**
    * Reads every configured channel and stores the postings that score at or
    * above the profile threshold. Safe to run repeatedly: duplicates are ignored
    * by the (organization, external key) index.
@@ -423,6 +464,11 @@ export class JobsService {
       expired: 0,
       warnings: [],
     }
+
+    // The list of channels is what the agent watches, so a channel removed
+    // from the profile leaves with its postings on the next scan as well as
+    // when the profile is saved.
+    await this.dropUnwatched(channels)
 
     // A posting that closed is not a lead. Clear the stored ones before reading
     // channels again, so the list never keeps work that cannot be applied to.
@@ -534,6 +580,38 @@ export class JobsService {
     }
 
     return summary
+  }
+
+  /**
+   * Scans one workspace outside an HTTP request. The background loop and the
+   * bot have no session, so they name the workspace the work belongs to.
+   */
+  async ingestFor(organizationId: string): Promise<IngestSummary> {
+    // Must be the plain handle: withTenantContext stores what it is given as the
+    // transaction, so passing the tenant proxy would read itself forever.
+    return await withTenantContext(rootDb, organizationId, () => this.ingest())
+  }
+
+  /**
+   * Scans every workspace that has a profile, so each account is served its
+   * own channels and its postings never land in another account's list. One
+   * account's failure is logged and the rest still run.
+   */
+  async ingestAll(): Promise<IngestSummary[]> {
+    const profiles = await db
+      .select({ organizationId: candidateProfile.organizationId })
+      .from(candidateProfile)
+
+    const summaries: IngestSummary[] = []
+    for (const { organizationId } of profiles) {
+      try {
+        summaries.push(await this.ingestFor(organizationId))
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        this.logger.warn(`Scan skipped for ${organizationId}: ${message}`)
+      }
+    }
+    return summaries
   }
 
   async currentProfile(): Promise<CandidateProfile | null> {

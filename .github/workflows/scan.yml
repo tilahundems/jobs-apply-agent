@@ -52,7 +52,8 @@ jobs:
           cat "$body"
           echo
           case "$code" in
-            200) ;;
+            # Nest answers a POST with 201, so both count as a started scan.
+            200 | 201) ;;
             401) echo "::error::The server rejected CRON_SECRET. The GitHub secret and the server value must be the same."; exit 1 ;;
             503) echo "::error::The server has no CRON_SECRET set. Add it in the host environment and redeploy."; exit 1 ;;
             404) echo "::error::Route not found. Check API_URL has no path and the server runs the current code."; exit 1 ;;
