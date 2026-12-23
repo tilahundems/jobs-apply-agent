@@ -45,6 +45,8 @@ export type ProfilePreferences = {
 export type ProfileSources = {
   channels: string[]
   messagesPerChannel: number
+  /** Empty keywords switch the LinkedIn search off. */
+  linkedIn?: { keywords: string; location: string }
 }
 
 export const EMPTY_PREFERENCES: ProfilePreferences = {
@@ -57,9 +59,21 @@ export const EMPTY_PREFERENCES: ProfilePreferences = {
   avoidKeywords: [],
 }
 
+/**
+ * The channels every new profile starts with, so a signup scans something
+ * before anyone edits the list. A user can remove or add channels in the
+ * profile form; this only sets the starting point.
+ */
+export const DEFAULT_TELEGRAM_CHANNELS = [
+  "https://t.me/josad_software",
+  "https://t.me/shegerjobs",
+  "https://t.me/ethio_tech_jobs",
+] as const
+
 export const EMPTY_SOURCES: ProfileSources = {
-  channels: [],
+  channels: [...DEFAULT_TELEGRAM_CHANNELS],
   messagesPerChannel: 50,
+  linkedIn: { keywords: "", location: "" },
 }
 
 /**

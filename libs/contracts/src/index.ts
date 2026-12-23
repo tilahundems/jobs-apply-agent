@@ -383,6 +383,14 @@ export const profilePreferencesSchema = z.object({
 export const profileSourcesSchema = z.object({
   channels: stringList(50, 120),
   messagesPerChannel: z.coerce.number().int().min(5).max(200).default(50),
+  // An empty keyword list switches LinkedIn off, so an old profile that has no
+  // such field keeps scanning Telegram only.
+  linkedIn: z
+    .object({
+      keywords: z.string().trim().max(200).default(""),
+      location: z.string().trim().max(120).default(""),
+    })
+    .default({ keywords: "", location: "" }),
 })
 
 export const profileInputSchema = z.object({
@@ -420,6 +428,20 @@ export const profileInputSchema = z.object({
   sources: profileSourcesSchema.default({
     channels: [],
     messagesPerChannel: 50,
+    linkedIn: { keywords: "", location: "" },
   }),
 })
 export type ProfileInput = z.output<typeof profileInputSchema>
+
+/**
+ * The chat an account talks to the bot from. Empty unlinks it, so a phone that
+ * changes hands stops receiving that account's messages.
+ */
+export const telegramChatInputSchema = z.object({
+  chatId: z
+    .string()
+    .trim()
+    .regex(/^-?\d{0,20}$/, "A chat id is a whole number, like 123456789.")
+    .default(""),
+})
+export type TelegramChatInput = z.output<typeof telegramChatInputSchema>

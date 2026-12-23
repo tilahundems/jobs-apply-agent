@@ -37,11 +37,21 @@ import {
 } from "../common/list-query.js"
 import { apiError } from "../http/api-error.js"
 import { markdownToDocx } from "./docx.js"
+import {
+  fetchLinkedInDetail,
+  fetchLinkedInJobs,
+  LINKEDIN_MAX_DETAILS,
+  LINKEDIN_SOURCE,
+} from "./linkedin-source.js"
 import { scoreJob } from "./match.js"
 import { isDeadlinePassed, parseJob } from "./parse.js"
 import { type NewPosting, RemindersService } from "./reminders.service.js"
 import { tailorApplication } from "./tailor.js"
-import { channelHandle, fetchChannelPosts } from "./telegram-source.js"
+import {
+  type ChannelPost,
+  channelHandle,
+  fetchChannelPosts,
+} from "./telegram-source.js"
 
 export type IngestSummary = {
   channels: number
@@ -411,16 +421,18 @@ export class JobsService {
    * list either; the reminders queued for them are deleted first because
    * SQLite does not enforce the cascade for remote writes.
    */
-  async dropUnwatched(channels: string[]) {
+  async dropUnwatched(channels: string[], linkedIn = false) {
     const watched = channels.map(channelHandle).filter(Boolean)
-    if (watched.length === 0) return { dropped: 0 }
+    // LinkedIn postings stay only while the search is on, and leave with it.
+    const allowed = linkedIn ? [...watched, LINKEDIN_SOURCE] : watched
+    if (allowed.length === 0) return { dropped: 0 }
 
     const dropped = await db
       .delete(jobPost)
       .where(
         and(
           tenantWhere(jobPost.organizationId),
-          notInArray(jobPost.channel, watched)
+          notInArray(jobPost.channel, allowed)
         )
       )
       .returning({ id: jobPost.id })
@@ -448,10 +460,12 @@ export class JobsService {
     }
 
     const channels = profile.sources.channels
-    if (channels.length === 0) {
+    const linkedIn = profile.sources.linkedIn ?? { keywords: "", location: "" }
+    const linkedInSearch = linkedIn.keywords.trim()
+    if (channels.length === 0 && !linkedInSearch) {
       apiError(
         HttpStatus.BAD_REQUEST,
-        "Add at least one Telegram channel to your profile."
+        "Add at least one Telegram channel or a LinkedIn search to your profile."
       )
     }
 
@@ -468,7 +482,7 @@ export class JobsService {
     // The list of channels is what the agent watches, so a channel removed
     // from the profile leaves with its postings on the next scan as well as
     // when the profile is saved.
-    await this.dropUnwatched(channels)
+    await this.dropUnwatched(channels, Boolean(linkedInSearch))
 
     // A posting that closed is not a lead. Clear the stored ones before reading
     // channels again, so the list never keeps work that cannot be applied to.
@@ -506,67 +520,39 @@ export class JobsService {
       summary.warnings.push(...result.warnings)
 
       for (const post of result.posts) {
-        summary.fetched += 1
-        if (existing.has(post.key)) continue
+        await this.keep(post, post.text, profile, summary, fresh, existing)
+      }
+    }
 
-        const parsed = parseJob(post.text)
-        if (isDeadlinePassed(parsed.deadlineAt)) {
-          summary.expired += 1
+    // LinkedIn is one more source, read the same way: the search page lists the
+    // cards, and each new card is opened once for the advert behind it.
+    if (linkedInSearch) {
+      const found = await fetchLinkedInJobs(
+        linkedInSearch,
+        linkedIn.location,
+        profile.sources.messagesPerChannel
+      )
+      summary.warnings.push(...found.warnings)
+
+      let opened = 0
+      for (const post of found.posts) {
+        if (existing.has(post.key)) {
+          summary.fetched += 1
           continue
         }
-
-        const match = scoreJob(post.text, parsed, {
-          skills: profile.skills,
-          preferences: profile.preferences,
-        })
-
-        if (match.blocked) {
-          summary.excluded += 1
-          continue
-        }
-
-        if (match.score < profile.preferences.minMatchScore) {
-          summary.belowThreshold += 1
-          continue
-        }
-
-        const created = await db
-          .insert(jobPost)
-          .values({
-            id: crypto.randomUUID(),
-            organizationId: requiredOrganizationId(),
-            externalKey: post.key,
-            channel: post.channel,
-            messageId: post.messageId,
-            postedAt: post.postedAt,
-            deadlineAt: parsed.deadlineAt,
-            title: parsed.title,
-            company: parsed.company,
-            location: parsed.location,
-            url: post.url,
-            rawText: post.text,
-            score: match.score,
-            blocked: false,
-            status: "new",
-            reasons: match.reasons,
-            gaps: match.gaps,
-            matchedSkills: match.matchedSkills,
-          })
-          .onConflictDoNothing()
-          .returning({ id: jobPost.id })
-
-        existing.add(post.key)
-        if (created.length === 0) continue
-
-        summary.added += 1
-        fresh.push({
-          title: parsed.title,
-          company: parsed.company,
-          location: parsed.location,
-          url: post.url,
-          deadlineAt: parsed.deadlineAt,
-          score: match.score,
-        })
+        const advert =
+          opened < LINKEDIN_MAX_DETAILS
+            ? await fetchLinkedInDetail(post.key)
+            : ""
+        if (advert) opened += 1
+        await this.keep(
+          post,
+          advert ? `${post.text}\n\n${advert}` : post.text,
+          profile,
+          summary,
+          fresh,
+          existing
+        )
       }
     }
 
@@ -580,6 +566,88 @@ export class JobsService {
     }
 
     return summary
+  }
+
+  /**
+   * Stores one posting when it passes the profile filters: not already known,
+   * not closed, not blocked, and at or above the match threshold. The caller
+   * supplies the text the matcher reads, which is the advert when one was read.
+   */
+  private async keep(
+    post: ChannelPost,
+    text: string,
+    profile: CandidateProfile,
+    summary: IngestSummary,
+    fresh: NewPosting[],
+    existing: Set<string>
+  ) {
+    summary.fetched += 1
+    if (existing.has(post.key)) return
+
+    const parsed = parseJob(text)
+    if (isDeadlinePassed(parsed.deadlineAt)) {
+      summary.expired += 1
+      return
+    }
+
+    // A job board card already names the company and the place, so a parser
+    // that finds neither still stores a usable row.
+    const title = parsed.title ?? post.title ?? null
+    const company = parsed.company ?? post.company ?? null
+    const location = parsed.location ?? post.location ?? null
+
+    const match = scoreJob(text, parsed, {
+      skills: profile.skills,
+      preferences: profile.preferences,
+    })
+
+    if (match.blocked) {
+      summary.excluded += 1
+      return
+    }
+
+    if (match.score < profile.preferences.minMatchScore) {
+      summary.belowThreshold += 1
+      return
+    }
+
+    const created = await db
+      .insert(jobPost)
+      .values({
+        id: crypto.randomUUID(),
+        organizationId: requiredOrganizationId(),
+        externalKey: post.key,
+        channel: post.channel,
+        messageId: post.messageId,
+        postedAt: post.postedAt,
+        deadlineAt: parsed.deadlineAt,
+        title,
+        company,
+        location,
+        url: post.url,
+        rawText: text,
+        score: match.score,
+        blocked: false,
+        status: "new",
+        reasons: match.reasons,
+        gaps: match.gaps,
+        matchedSkills: match.matchedSkills,
+      })
+      .onConflictDoNothing()
+      .returning({ id: jobPost.id })
+
+    existing.add(post.key)
+    if (created.length === 0) return
+
+    summary.added += 1
+    fresh.push({
+      title,
+      company,
+      location,
+      url: post.url,
+      deadlineAt: parsed.deadlineAt,
+      score: match.score,
+    })
   }
 
   /**

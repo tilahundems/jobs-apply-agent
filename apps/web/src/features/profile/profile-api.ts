@@ -1,4 +1,8 @@
-import { type ProfileInput, profileInputSchema } from "@et/contracts"
+import {
+  type ProfileInput,
+  profileInputSchema,
+  telegramChatInputSchema,
+} from "@et/contracts"
 import { queryOptions } from "@tanstack/react-query"
 import { api, json } from "@/lib/api"
 
@@ -32,7 +36,11 @@ export type CandidateProfile = {
     excludeKeywords: string[]
     avoidKeywords: string[]
   }
-  sources: { channels: string[]; messagesPerChannel: number }
+  sources: {
+    channels: string[]
+    messagesPerChannel: number
+    linkedIn: { keywords: string; location: string }
+  }
   createdAt: string
   updatedAt: string
 }
@@ -92,4 +100,22 @@ export async function sendRemindersNow(): Promise<{ sent: number }> {
 export const remindersQueryOptions = queryOptions({
   queryKey: ["reminders"] as const,
   queryFn: getReminderStatus,
+})
+
+export type TelegramChat = { chatId: string }
+
+export async function getTelegramChat(): Promise<TelegramChat> {
+  return await api<TelegramChat>("/api/v1/profile/telegram")
+}
+
+export async function saveTelegramChat(chatId: string): Promise<TelegramChat> {
+  return await api<TelegramChat>(
+    "/api/v1/profile/telegram",
+    json("PUT", telegramChatInputSchema.parse({ chatId }))
+  )
+}
+
+export const telegramChatQueryOptions = queryOptions({
+  queryKey: ["profile", "telegram"] as const,
+  queryFn: getTelegramChat,
 })

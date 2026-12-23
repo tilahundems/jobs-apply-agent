@@ -14,6 +14,10 @@ export type ChannelPost = {
   postedAt: Date | null
   text: string
   url: string
+  /** Set when the source already knows them, as a job board card does. */
+  title?: string
+  company?: string
+  location?: string
 }
 
 export type ChannelFetch = { posts: ChannelPost[]; warnings: string[] }
@@ -30,7 +34,7 @@ const ENTITIES: Record<string, string> = {
   nbsp: " ",
 }
 
-function decodeEntities(value: string) {
+export function decodeEntities(value: string) {
   return value.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (match, entity: string) => {
     if (entity.startsWith("#")) {
       const code =
@@ -43,7 +47,7 @@ function decodeEntities(value: string) {
   })
 }
 
-function htmlToText(html: string) {
+export function htmlToText(html: string) {
   return decodeEntities(
     html
       .replace(/<br\s*\/?>/gi, "\n")

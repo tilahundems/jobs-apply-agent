@@ -22,8 +22,10 @@ import {
   profileQueryOptions,
   remindersQueryOptions,
   saveProfile,
+  saveTelegramChat,
   sendRemindersNow,
   sendTestReminder,
+  telegramChatQueryOptions,
 } from "./profile-api"
 
 const TITLE_LIMIT = 20
@@ -128,6 +130,23 @@ const closingDate = (value: string) =>
 function DeadlineReminders() {
   const queryClient = useQueryClient()
   const { data: status } = useSuspenseQuery(remindersQueryOptions)
+  const { data: telegram } = useSuspenseQuery(telegramChatQueryOptions)
+  const [chatId, setChatId] = useState(telegram.chatId)
+  const link = useMutation({
+    mutationFn: saveTelegramChat,
+    onSuccess: (saved) => {
+      void queryClient.invalidateQueries({
+        queryKey: telegramChatQueryOptions.queryKey,
+      })
+      setChatId(saved.chatId)
+      toast.success(
+        saved.chatId
+          ? "Chat linked. This account's postings go there."
+          : "Chat unlinked. This account gets no bot messages."
+      )
+    },
+    onError: (error: Error) => toast.error(error.message),
+  })
   const test = useMutation({
     mutationFn: sendTestReminder,
     onSuccess: () => {
@@ -154,6 +173,28 @@ function DeadlineReminders() {
       title="Closing-date reminders"
       description="A Telegram message before a posting closes, so nothing expires before you apply."
     >
+      <div className="flex flex-wrap items-end gap-3">
+        <Field
+          label="Your Telegram chat id"
+          hint="Only this chat gets this account's messages. Send the bot /help to read your chat id. Leave it empty to stop the messages."
+        >
+          <Input
+            className="w-52 font-mono text-xs"
+            value={chatId}
+            placeholder="123456789"
+            onChange={(event) => setChatId(event.target.value)}
+          />
+        </Field>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={link.isPending || chatId === telegram.chatId}
+          onClick={() => link.mutate(chatId)}
+        >
+          {link.isPending ? "Saving…" : "Save chat"}
+        </Button>
+      </div>
       {status.enabled ? (
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center gap-3">
@@ -217,12 +258,8 @@ function DeadlineReminders() {
           <code className="rounded bg-muted px-1 py-0.5 text-xs">
             TELEGRAM_BOT_TOKEN
           </code>{" "}
-          and{" "}
-          <code className="rounded bg-muted px-1 py-0.5 text-xs">
-            TELEGRAM_CHAT_ID
-          </code>{" "}
           in the server <code className="text-xs">.env</code> and restart the
-          API. Both are free.
+          API, then link your chat above. It is free.
         </p>
       )}
     </Section>
@@ -274,6 +311,8 @@ export function ProfilePage() {
     avoidKeywords: lines(profile?.preferences.avoidKeywords ?? []),
     channels: lines(profile?.sources.channels ?? []),
     messagesPerChannel: profile?.sources.messagesPerChannel ?? 50,
+    linkedInKeywords: profile?.sources.linkedIn?.keywords ?? "",
+    linkedInLocation: profile?.sources.linkedIn?.location ?? "",
   }))
 
   const update = <K extends keyof typeof form>(
@@ -324,6 +363,10 @@ export function ProfilePage() {
             sources: {
               channels: splitLines(form.channels),
               messagesPerChannel: form.messagesPerChannel,
+              linkedIn: {
+                keywords: form.linkedInKeywords,
+                location: form.linkedInLocation,
+              },
             },
           })
         }}
@@ -541,9 +584,12 @@ export function ProfilePage() {
 
         <Section
           title="Channels"
-          description="Public Telegram channels to read, one per line: @channel_name or t.me/channel_name."
+          description="Where the agent looks for work: public Telegram channels, one per line, and a LinkedIn search."
         >
-          <Field label="Telegram channels">
+          <Field
+            label="Telegram channels"
+            hint="Starts with @josad_software, @shegerjobs and @ethio_tech_jobs. Add or remove any channel."
+          >
             <Textarea
               rows={5}
               className="font-mono text-xs"
@@ -559,6 +605,28 @@ export function ProfilePage() {
               value={form.messagesPerChannel}
               onChange={(event) =>
                 update("messagesPerChannel", Number(event.target.value))
+              }
+            />
+          </Field>
+          <Field
+            label="LinkedIn search"
+            hint="Words to search on LinkedIn, like software engineer. Leave it empty to read Telegram only."
+          >
+            <Input
+              value={form.linkedInKeywords}
+              onChange={(event) =>
+                update("linkedInKeywords", event.target.value)
+              }
+            />
+          </Field>
+          <Field
+            label="LinkedIn place"
+            hint="Optional. A city or country, like Ethiopia or Remote."
+          >
+            <Input
+              value={form.linkedInLocation}
+              onChange={(event) =>
+                update("linkedInLocation", event.target.value)
               }
             />
           </Field>
