@@ -1,0 +1,20 @@
+# GitHub refuses a workflow that listens to its own completion, so this second
+# file does nothing but finish quickly. Finishing it is what starts the next
+# "Scan channels" run, which keeps scanning without the unreliable timer.
+name: Scan restart
+on:
+  workflow_run:
+    workflows: ["Scan channels"]
+    types:
+      - completed
+concurrency:
+  group: scan-channels
+  cancel-in-progress: false
+jobs:
+  restart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event.workflow_run.conclusion == 'success'
+    steps:
+      - name: Hand over to the next scan window
+        run: echo "Previous scan window ended at $(date -u). The scan workflow starts again now."

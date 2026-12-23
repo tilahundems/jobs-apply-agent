@@ -2,11 +2,11 @@ name: Scan channels
 on:
   schedule:
     # Backup only. GitHub's timer drifts by hours, so the job below loops on its
-    # own and restarts itself through workflow_run when its window ends.
+    # own and the "Scan restart" workflow starts the next run when this ends.
     - cron: "*/30 * * * *"
   workflow_dispatch:
   workflow_run:
-    workflows: ["Scan channels"]
+    workflows: ["Scan restart"]
     types:
       - completed
 concurrency:
@@ -40,8 +40,8 @@ jobs:
           exit "$missing"
 
       # Also wakes a sleeping free instance, which runs no timers of its own.
-      # This repeats every 10 minutes for 5.5 hours, then the workflow_run
-      # trigger starts the next run.
+      # This repeats every 10 minutes for 5.5 hours, then "Scan restart" starts
+      # the next run.
       - name: Scan every 10 minutes
         env:
           API_URL: ${{ secrets.API_URL }}
@@ -71,4 +71,4 @@ jobs:
             fi
             [ "$(date +%s)" -lt "$end" ] && sleep 600
           done
-          echo "Loop window ended. The next run starts when this one completes."
+          echo "Loop window ended. The next run starts from the restart workflow."
