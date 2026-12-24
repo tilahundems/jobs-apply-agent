@@ -48,6 +48,16 @@ export class UsersController {
     return this.users.create(session.user.id, body)
   }
 
+  @Post(":id/approve")
+  @UsePermision("update", "User")
+  approve(
+    @Session() session: UserSession,
+    @Param("id") id: string,
+    @Conditions() conditions: SQL
+  ) {
+    return this.users.approve(session.user.id, id, conditions)
+  }
+
   @Patch(":id")
   @UsePermision("update", "User")
   update(
@@ -57,6 +67,16 @@ export class UsersController {
     @Conditions() conditions: SQL
   ) {
     return this.users.update(session.user.id, id, body, conditions)
+  }
+
+  @Delete(":id")
+  @UsePermision("delete", "User")
+  remove(
+    @Session() session: UserSession,
+    @Param("id") id: string,
+    @Conditions() conditions: SQL
+  ) {
+    return this.users.remove(session.user.id, id, conditions)
   }
 
   @Delete(":id/membership")

@@ -48,7 +48,7 @@ export class TenantContextInterceptor implements NestInterceptor {
 
   private async resolveOrganizationId(request: AuthenticatedRequest) {
     if (!request.session?.user?.id) return SINGLE_TENANT_ID
-    let organizationId = SINGLE_TENANT_ID
+    const userId = request.session.user.id
     if (env.MULTI_TENANCY) {
       const active = request.session.session?.activeOrganizationId
       if (!active) throw new ForbiddenException("Select an organization first")
@@ -56,17 +56,22 @@ export class TenantContextInterceptor implements NestInterceptor {
         .select({ id: member.id })
         .from(member)
         .where(
-          and(
-            eq(member.organizationId, active),
-            eq(member.userId, request.session.user.id)
-          )
+          and(eq(member.organizationId, active), eq(member.userId, userId))
         )
         .limit(1)
       if (!membership)
         throw new UnauthorizedException("Organization membership required")
-      organizationId = active
+      return active
     }
 
-    return organizationId
+    // A personal workspace is this build's stand-in for an organization.
+    // Accounts without one keep using the install's single workspace.
+    const [workspace] = await rootDb
+      .select({ organizationId: member.organizationId })
+      .from(member)
+      .where(eq(member.userId, userId))
+      .limit(1)
+
+    return workspace?.organizationId ?? SINGLE_TENANT_ID
   }
 }

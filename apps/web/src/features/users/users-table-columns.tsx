@@ -1,6 +1,13 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { createColumnHelper } from "@tanstack/react-table"
-import { EllipsisVerticalIcon, SquarePenIcon, Trash2Icon } from "lucide-react"
+import {
+  CheckIcon,
+  EllipsisVerticalIcon,
+  SquarePenIcon,
+  Trash2Icon,
+} from "lucide-react"
 import * as React from "react"
+import { toast } from "sonner"
 
 import { createTableSearch } from "@/components/table/create-table-search"
 import type { dataTableFeatures } from "@/components/table/data-table"
@@ -18,7 +25,9 @@ import { Can, useCurrentUserId } from "@/features/authz"
 import { formatRecordDate, initials } from "@/lib/format"
 import { MemberRemoveDialog } from "./member-remove-dialog"
 import { useTenantMemberManager } from "./use-tenant-member-manager"
+import { UserDeleteDialog } from "./user-delete-dialog"
 import type { User } from "./users-api"
+import { approveUser, usersQueryOptions } from "./users-api"
 import { UsersForm } from "./users-form"
 
 /** The Users list's URL state; users load in full and filter in the browser. */
@@ -45,6 +54,18 @@ function UserRowActions({ user }: { user: User }) {
   const [removeOpen, setRemoveOpen] = React.useState(false)
   const currentUserId = useCurrentUserId()
   const canManageMembers = useTenantMemberManager()
+  const queryClient = useQueryClient()
+  const pending = (user.roles ?? []).length === 0
+  const approve = useMutation({
+    mutationFn: () => approveUser(user.id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: usersQueryOptions.queryKey,
+      })
+      toast.success(`${user.name} can now use the app.`)
+    },
+    onError: (error: Error) => toast.error(error.message),
+  })
 
   return (
     <>
@@ -79,25 +100,44 @@ function UserRowActions({ user }: { user: User }) {
         </Can>
       ) : null}
       <UsersForm user={user} open={editOpen} onOpenChange={setEditOpen} />
-      {import.meta.env.VITE_MULTI_TENANCY === "true" &&
-      canManageMembers &&
-      user.id !== currentUserId ? (
+      {canManageMembers && pending ? (
+        <Can I="update" a="User">
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={`Approve ${user.name}`}
+            disabled={approve.isPending}
+            onClick={() => approve.mutate()}
+          >
+            <CheckIcon />
+          </Button>
+        </Can>
+      ) : null}
+      {canManageMembers && user.id !== currentUserId ? (
         <Can I="delete" a="User">
           <Button
             variant="ghost"
             size="icon"
-            aria-label={`Remove ${user.name}`}
+            aria-label={`Delete ${user.name}`}
             onClick={() => setRemoveOpen(true)}
           >
             <Trash2Icon />
           </Button>
         </Can>
       ) : null}
-      <MemberRemoveDialog
-        user={user}
-        open={removeOpen}
-        onOpenChange={setRemoveOpen}
-      />
+      {import.meta.env.VITE_MULTI_TENANCY === "true" ? (
+        <MemberRemoveDialog
+          user={user}
+          open={removeOpen}
+          onOpenChange={setRemoveOpen}
+        />
+      ) : (
+        <UserDeleteDialog
+          user={user}
+          open={removeOpen}
+          onOpenChange={setRemoveOpen}
+        />
+      )}
     </>
   )
 }
@@ -134,7 +174,7 @@ export function createUsersTableColumns() {
           const roles = row.original.roles ?? []
 
           if (roles.length === 0) {
-            return <span className="text-muted-foreground">—</span>
+            return <Badge variant="secondary">Pending</Badge>
           }
 
           return (

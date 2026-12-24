@@ -36,6 +36,7 @@ const SENIORITY_PATTERNS: Array<[string, RegExp]> = [
 const GENERIC_TITLE_WORDS = new Set([
   "engineer",
   "developer",
+  "software",
   "manager",
   "officer",
   "specialist",
@@ -59,6 +60,13 @@ const GENERIC_TITLE_WORDS = new Set([
   "with",
   "from",
 ])
+
+/**
+ * A line stating a degree names a subject the candidate studied, not the role
+ * being hired, so "Software Engineering" there must not read as a title match.
+ */
+const EDUCATION_LINE_RE =
+  /\b(degree|bachelor|bsc|b\.?sc|master|msc|diploma|educational|qualification|certification)\b/i
 
 const TECH_WORDS =
   /\b(java|javascript|typescript|go|golang|rust|c\+\+|c#|php|ruby|kotlin|swift|react|vue|angular|node|django|flask|fastapi|spring|laravel|rails|kubernetes|aws|azure|gcp|terraform|mongodb|mysql|postgres|redis|graphql)\b/g
@@ -121,8 +129,14 @@ export function scoreJob(
 
   let score = 0
 
-  // Titles — up to 40 points.
-  const haystack = `${norm(job.title ?? "")} ${body}`
+  // Titles — up to 40 points. Education lines are left out: a degree names a
+  // subject, and a warehouse or logistics post can list "Software Engineering"
+  // there without being a software engineering role.
+  const roleText = jobText
+    .split("\n")
+    .filter((line) => !EDUCATION_LINE_RE.test(line))
+    .join("\n")
+  const haystack = `${norm(job.title ?? "")} ${norm(roleText)}`
   const titleHit = prefs.titles.find((title) => haystack.includes(norm(title)))
   if (titleHit) {
     score += 40
@@ -156,6 +170,8 @@ export function scoreJob(
     reasons.push(
       `${matched.length} of your skills mentioned: ${matched.slice(0, 8).join(", ")}`
     )
+  } else if (profile.skills.length === 0) {
+    gaps.push("add your skills to the profile so postings can be matched")
   } else {
     gaps.push("none of your listed skills appear in the post")
   }

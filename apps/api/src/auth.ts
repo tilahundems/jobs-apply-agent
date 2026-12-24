@@ -12,7 +12,9 @@ import {
 import { APIError, betterAuth } from "better-auth"
 import { bearer, organization as organizationPlugin } from "better-auth/plugins"
 
+import { grantFirstUserAdmin } from "./authz/permissions.js"
 import { env } from "./env.js"
+import { createPersonalWorkspace } from "./tenancy/personal-workspace.js"
 
 export const auth = betterAuth({
   secret: env.BETTER_AUTH_SECRET,
@@ -37,6 +39,32 @@ export const auth = betterAuth({
   }),
   emailAndPassword: {
     enabled: true,
+  },
+  databaseHooks: {
+    user: {
+      create: {
+        after: async (created) => {
+          // The first account owns the install; see grantFirstUserAdmin. Every
+          // later account gets its own workspace, so two signups never share
+          // one candidate profile.
+          const [owner] = await db
+            .select({ id: user.id })
+            .from(user)
+            .orderBy(user.createdAt, user.id)
+            .limit(1)
+
+          if (owner?.id === created.id) {
+            await grantFirstUserAdmin(created.id)
+            return
+          }
+
+          // The workspace is created here, the role is not: a new account
+          // waits on "Access pending" until an admin approves it from
+          // Settings → Users. Roles are otherwise granted only from there.
+          await createPersonalWorkspace(created)
+        },
+      },
+    },
   },
   plugins: [
     bearer(),

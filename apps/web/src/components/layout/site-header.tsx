@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
 import { Link, useMatchRoute } from "@tanstack/react-router"
+import { BRAND_NAME } from "@/components/brand-logo"
 import { GlobalSearch } from "@/components/layout/global-search"
 
 import { ThemeToggle } from "@/components/layout/theme-toggle"
@@ -58,7 +59,7 @@ export function SiteHeader() {
   })
   const title =
     pageTitles.find((page) => matchRoute({ to: page.to, fuzzy: true }))
-      ?.title ?? "Ethio telecom"
+      ?.title ?? BRAND_NAME
   const detailTitle = projectId
     ? (project?.name ?? t("Project"))
     : taskId

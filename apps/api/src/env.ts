@@ -13,7 +13,7 @@ const schema = z.object({
     .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
     .default("info"),
   /** Minutes between automatic channel scans. 0 disables the background loop. */
-  AGENT_INGEST_MINUTES: z.coerce.number().int().min(0).default(0),
+  AGENT_INGEST_MINUTES: z.coerce.number().int().min(0).default(5),
   /**
    * Telegram bot used for closing-date warnings. Create one by messaging
    * @BotFather, then send it a message and read the chat id from

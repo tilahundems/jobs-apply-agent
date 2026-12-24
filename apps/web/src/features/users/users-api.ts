@@ -29,6 +29,14 @@ export const updateUser = (id: string, input: UserInput) => {
     json("PATCH", userInputSchema.parse(input))
   )
 }
+export const deleteUser = async (id: string) => {
+  await api(`/api/v1/users/${encodeURIComponent(id)}`, { method: "DELETE" })
+}
+export const approveUser = async (id: string) => {
+  await api(`/api/v1/users/${encodeURIComponent(id)}/approve`, {
+    method: "POST",
+  })
+}
 export const removeMembership = async (id: string) => {
   await api(`/api/v1/users/${encodeURIComponent(id)}/membership`, {
     method: "DELETE",

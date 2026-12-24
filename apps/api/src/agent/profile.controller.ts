@@ -1,5 +1,10 @@
 import { UsePermision } from "@et/authz"
-import { type ProfileInput, profileInputSchema } from "@et/contracts"
+import {
+  type ProfileInput,
+  profileInputSchema,
+  type TelegramChatInput,
+  telegramChatInputSchema,
+} from "@et/contracts"
 import { Body, Controller, Get, Inject, Put } from "@nestjs/common"
 import { Session, type UserSession } from "@thallesp/nestjs-better-auth"
 import { ProfileService } from "./profile.service.js"
@@ -14,6 +19,21 @@ export class ProfileController {
   @UsePermision("read", "CandidateProfile")
   get() {
     return this.profiles.get()
+  }
+
+  @Get("telegram")
+  @UsePermision("read", "CandidateProfile")
+  getTelegram(@Session() session: UserSession) {
+    return this.profiles.getTelegramChat(session.user.id)
+  }
+
+  @Put("telegram")
+  @UsePermision("update", "CandidateProfile")
+  saveTelegram(
+    @Session() session: UserSession,
+    @Body({ schema: telegramChatInputSchema }) body: TelegramChatInput
+  ) {
+    return this.profiles.saveTelegramChat(session.user.id, body)
   }
 
   @Put()

@@ -49,11 +49,15 @@ export class CronController {
 
     this.scanning = true
     try {
-      const summary = await this.jobs.ingest()
-      this.logger.log(
-        `Scheduled scan: ${summary.added} new from ${summary.fetched} messages.`
-      )
-      return { started: true, summary }
+      // Every workspace has its own profile and channels, so a scheduled
+      // scan covers each account without mixing their postings.
+      const summaries = await this.jobs.ingestAll()
+      for (const summary of summaries) {
+        this.logger.log(
+          `Scheduled scan: ${summary.added} new from ${summary.fetched} messages.`
+        )
+      }
+      return { started: true, summaries }
     } finally {
       this.scanning = false
     }

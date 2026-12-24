@@ -63,6 +63,17 @@ test("reads a day-first numeric closing date", () => {
   assert.equal(parsed.deadlineAt.getDate(), 30)
 })
 
+test("reads a month-first date written with a comma and a slash", () => {
+  const parsed = parseJob(
+    `${strongPost}\nDeadline Date: November, 29/2026 (4 days left!)`
+  )
+
+  assert.ok(parsed.deadlineAt)
+  assert.equal(parsed.deadlineAt.getFullYear(), 2026)
+  assert.equal(parsed.deadlineAt.getMonth(), 10)
+  assert.equal(parsed.deadlineAt.getDate(), 29)
+})
+
 test("leaves the deadline empty when the post states none", () => {
   assert.equal(parseJob(strongPost).deadlineAt, null)
 })
@@ -98,6 +109,22 @@ Send your portfolio and CV to design@studio.example. Salary negotiable.`
   assert.ok(result.gaps.length > 0)
 })
 
+test("asks for skills instead of blaming the posting when none are listed", () => {
+  const text = `Position: Backend Engineer\nRemote\nPython and Django required.`
+  const result = scoreJob(text, parseJob(text), {
+    skills: [],
+    preferences,
+  })
+
+  assert.ok(
+    result.gaps.some((gap) => gap.startsWith("add your skills")),
+    `unexpected gaps: ${result.gaps.join("; ")}`
+  )
+  assert.ok(
+    !result.gaps.includes("none of your listed skills appear in the post")
+  )
+})
+
 test("a shared generic role word is not a title match", () => {
   const text = `VACANCY ANNOUNCEMENT\nPosition: Construction Engineer\nWork Location: from Anywhere/remote in Ethiopia\nDescription: KBEK Group is hiring a construction engineer for a project site.`
   const result = scoreJob(text, parseJob(text), profile)
@@ -105,6 +132,35 @@ test("a shared generic role word is not a title match", () => {
   assert.ok(
     !result.reasons.some((reason) => reason.startsWith("title partially")),
     `unexpected partial title credit: ${result.reasons.join("; ")}`
+  )
+  assert.ok(
+    result.score < 70,
+    `expected a weak score, received ${result.score}`
+  )
+})
+
+test("a degree in software engineering is not a title match", () => {
+  const text = `Warehouse Management Software Experts
+Company: Sungo Solar Import
+Place of Work: Addis Ababa
+Deadline Date: November, 29/2026 (4 days left!)
+
+Job Summary
+We are seeking a skilled Warehouse Management Software Expert to oversee the
+organization's warehouse management systems and stock management processes.
+
+Educational Background
+Bachelor's degree in Information Technology, Computer Science, Software
+Engineering, Logistics, or a related field.
+
+Work Experience
+Minimum of three years of relevant professional experience with ERP systems.`
+
+  const result = scoreJob(text, parseJob(text), profile)
+
+  assert.ok(
+    !result.reasons.some((reason) => reason.startsWith("title")),
+    `unexpected title credit: ${result.reasons.join("; ")}`
   )
   assert.ok(
     result.score < 70,

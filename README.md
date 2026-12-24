@@ -29,7 +29,7 @@ tenant terms on most boards and produce applications recruiters can spot.
 
 | Variable | Meaning |
 | --- | --- |
-| `AGENT_INGEST_MINUTES` | Minutes between automatic channel scans. `0` (default) disables the loop and leaves scanning to the button. |
+| `AGENT_INGEST_MINUTES` | Minutes between automatic channel scans, `5` by default. `0` disables the loop and leaves scanning to the button. |
 | `CRON_SECRET` | Shared secret for `POST /api/v1/cron/scan`, which starts one scan and answers with its summary. An outside scheduler sends it as the `x-cron-secret` header. Empty disables the endpoint. |
 | `AI_PROVIDERS` | Ordered fallback chain, e.g. `groq,openrouter,gemini`. Each provider with a key is tried in turn until one answers; the error lists every attempt. No key configured means preparing an application returns a clear error instead of failing silently. |
 | `GROQ_API_KEY` / `OPENROUTER_API_KEY` / `GEMINI_API_KEY` | Keys for the providers in the chain. `AI_MODEL`, `OPENROUTER_MODEL`, and `GEMINI_MODEL` choose the model per provider; each has a sensible default. |

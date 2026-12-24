@@ -1,26 +1,32 @@
 import { AuthzService, an } from "@et/authz"
 import type { CreateUserInput, UserInput } from "@et/contracts"
 import {
+  candidateProfile,
   currentOrganizationId,
   db,
+  jobPost,
   lockRoleAssignments,
   member,
+  organization,
   requiredOrganizationId,
   role,
+  SINGLE_TENANT_ID,
   tenantWhere,
   user,
   userRole,
 } from "@et/db"
 import { HttpStatus, Inject, Injectable } from "@nestjs/common"
-import { and, eq, exists, inArray, type SQL } from "drizzle-orm"
+import { and, asc, eq, exists, inArray, ne, type SQL } from "drizzle-orm"
 import { auth } from "../auth.js"
 import {
+  assignRoleByKey,
   createAppAbility,
   isOrgAdmin,
   isOrgOwner,
   loadRulesForUser,
   memberRoleKey,
   ROLE_ADMIN,
+  ROLE_USER,
 } from "../authz/permissions.js"
 import { type AuditRecorder, InjectAudit } from "../common/audit.port.js"
 import { env } from "../env.js"
@@ -66,24 +72,30 @@ export class UsersService {
 
   async list(conditions: SQL) {
     const organizationId = currentOrganizationId()
+    // An account with its own workspace only meets the people in it. The install
+    // owner keeps the unscoped list so it can still manage every account.
+    const scopedOrganizationId =
+      organizationId &&
+      (env.MULTI_TENANCY || organizationId !== SINGLE_TENANT_ID)
+        ? organizationId
+        : null
     const rows = await db.query.user.findMany({
-      where:
-        env.MULTI_TENANCY && organizationId
-          ? and(
-              conditions,
-              exists(
-                db
-                  .select({ id: member.id })
-                  .from(member)
-                  .where(
-                    and(
-                      eq(member.userId, user.id),
-                      eq(member.organizationId, organizationId)
-                    )
+      where: scopedOrganizationId
+        ? and(
+            conditions,
+            exists(
+              db
+                .select({ id: member.id })
+                .from(member)
+                .where(
+                  and(
+                    eq(member.userId, user.id),
+                    eq(member.organizationId, scopedOrganizationId)
                   )
-              )
+                )
             )
-          : conditions,
+          )
+        : conditions,
       columns: userColumns,
       with: {
         userRoles: {
@@ -428,6 +440,137 @@ export class UsersService {
         ],
       }
     })
+  }
+
+  /**
+   * Deletes an account outright. The SQLite build has no organizations to
+   * remove a membership from, so this also drops the account's own workspace
+   * and everything the agent read or wrote in it.
+   */
+  async remove(actorId: string, id: string, conditions: SQL) {
+    if (env.MULTI_TENANCY) return this.removeMembership(actorId, id, conditions)
+    return db.transaction(async (tx) => {
+      await lockRoleAssignments(tx)
+      const [existing] = await tx
+        .select({
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          image: user.image,
+          createdAt: user.createdAt,
+        })
+        .from(user)
+        .where(and(conditions, eq(user.id, id)))
+        .limit(1)
+      if (!existing) apiError(HttpStatus.NOT_FOUND, "User not found")
+      await this.authz.assert(actorId, "delete", an("User", existing))
+      if (id === actorId)
+        apiError(HttpStatus.BAD_REQUEST, "You cannot delete your own account.")
+      const [owner] = await tx
+        .select({ id: user.id })
+        .from(user)
+        .orderBy(asc(user.createdAt), asc(user.id))
+        .limit(1)
+      if (owner?.id === id)
+        apiError(
+          HttpStatus.BAD_REQUEST,
+          "The account that owns the shared workspace cannot be deleted."
+        )
+
+      const memberships = await tx
+        .select({ id: member.id, organizationId: member.organizationId })
+        .from(member)
+        .where(eq(member.userId, id))
+
+      for (const membership of memberships) {
+        const [other] = await tx
+          .select({ id: member.id })
+          .from(member)
+          .where(
+            and(
+              eq(member.organizationId, membership.organizationId),
+              ne(member.userId, id)
+            )
+          )
+          .limit(1)
+        if (other) {
+          await tx.delete(member).where(eq(member.id, membership.id))
+          continue
+        }
+        // A workspace this account alone belonged to: drop its content first,
+        // then the workspace itself, which removes the remaining membership.
+        await tx
+          .delete(candidateProfile)
+          .where(eq(candidateProfile.organizationId, membership.organizationId))
+        await tx
+          .delete(jobPost)
+          .where(eq(jobPost.organizationId, membership.organizationId))
+        await tx
+          .delete(organization)
+          .where(eq(organization.id, membership.organizationId))
+      }
+
+      await tx.delete(user).where(eq(user.id, id))
+      await this.audit?.record(
+        {
+          actorId,
+          actorType: "USER",
+          action: "USER_DELETED",
+          resourceType: "user",
+          resourceId: id,
+          oldValues: {
+            name: existing.name,
+            email: existing.email,
+          },
+        },
+        tx
+      )
+      return { ok: true as const }
+    })
+  }
+
+  /**
+   * Lets a pending account in. A signup gets its own workspace but no role,
+   * so it waits on "Access pending" until an admin approves it here. Roles
+   * are what the rest of the app checks, so this is the whole of the gate.
+   */
+  async approve(actorId: string, id: string, conditions: SQL) {
+    if (env.MULTI_TENANCY)
+      apiError(
+        HttpStatus.BAD_REQUEST,
+        "Approve people through their organization instead."
+      )
+    const [existing] = await db
+      .select({
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        image: user.image,
+        createdAt: user.createdAt,
+      })
+      .from(user)
+      .where(and(conditions, eq(user.id, id)))
+      .limit(1)
+    if (!existing) apiError(HttpStatus.NOT_FOUND, "User not found")
+    await this.authz.assert(actorId, "update", an("User", existing))
+
+    const assigned = await db.query.userRole.findFirst({
+      columns: { roleId: true },
+      where: eq(userRole.userId, id),
+    })
+    if (assigned)
+      apiError(HttpStatus.BAD_REQUEST, "This account is already approved.")
+
+    await assignRoleByKey(id, ROLE_USER)
+    await this.audit?.record({
+      actorId,
+      actorType: "USER",
+      action: "USER_APPROVED",
+      resourceType: "user",
+      resourceId: id,
+      newValues: { role: ROLE_USER },
+    })
+    return { ok: true as const }
   }
 
   async removeMembership(actorId: string, id: string, conditions: SQL) {

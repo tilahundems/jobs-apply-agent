@@ -262,6 +262,38 @@ export async function assignRoleByKey(userId: string, roleKey: string) {
     .onConflictDoNothing()
 }
 
+/**
+ * Makes the first account an administrator. A fresh install has no owner and
+ * roles can only be handed out by an administrator, so without this the first
+ * signup would wait on "Access pending" forever. Later signups get nothing and
+ * stay pending until someone who can manage users assigns them a role.
+ */
+export async function grantFirstUserAdmin(userId: string) {
+  if (env.MULTI_TENANCY) return
+
+  const [holder] = await db
+    .select({ userId: userRole.userId })
+    .from(userRole)
+    .limit(1)
+
+  if (holder) return
+
+  // Before the role definitions exist there is nothing to grant; the startup
+  // script seeds them and promotes the account then.
+  const adminRole = await db.query.role.findFirst({
+    columns: { id: true },
+    where: (roleTable, { and: andOp, eq: eqOp }) =>
+      andOp(
+        eqOp(roleTable.organizationId, SINGLE_TENANT_ID),
+        eqOp(roleTable.key, ROLE_ADMIN)
+      ),
+  })
+
+  if (!adminRole) return
+
+  await assignRoleByKey(userId, ROLE_ADMIN)
+}
+
 export async function loadRulesForUser(
   userId: string,
   client: Pick<Database, "query"> = db,

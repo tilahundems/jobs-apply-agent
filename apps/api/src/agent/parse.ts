@@ -108,8 +108,12 @@ function dateFromPhrase(value: string): Date | null {
     if (month) return endOfDay(Number(dayMonth[3]), month, Number(dayMonth[1]))
   }
 
+  // `November, 29/2026` and `Nov 29, 2026` state the same date: the comma
+  // after the month and the separator before the year both vary.
   const monthDay =
-    /\b([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b/i.exec(text)
+    /\b([a-z]{3,9})\.?,?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*[/,]\s*|\s+)(\d{4})\b/i.exec(
+      text
+    )
   if (monthDay?.[1] && monthDay[2] && monthDay[3]) {
     const month = monthOf(monthDay[1])
     if (month) return endOfDay(Number(monthDay[3]), month, Number(monthDay[2]))

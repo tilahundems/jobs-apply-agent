@@ -11,17 +11,31 @@ import {
 import { organizationIdColumn } from "./tenant-policy.js"
 import { createdAt, updatedAt } from "./timestamps.js"
 
-export const user = sqliteTable("user", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  email: text("email").notNull().unique(),
-  emailVerified: integer("email_verified", { mode: "boolean" })
-    .default(false)
-    .notNull(),
-  image: text("image"),
-  createdAt: createdAt(),
-  updatedAt: updatedAt(),
-})
+export const user = sqliteTable(
+  "user",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    email: text("email").notNull().unique(),
+    emailVerified: integer("email_verified", { mode: "boolean" })
+      .default(false)
+      .notNull(),
+    image: text("image"),
+    /**
+     * The Telegram chat this account linked in Profile. The bots read a chat
+     * only when it belongs to an account, so one chat never serves every
+     * workspace on the install.
+     */
+    telegramChatId: text("telegram_chat_id"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    // One chat belongs to one account. SQLite allows many NULLs here, so only
+    // accounts that linked a chat are constrained.
+    uniqueIndex("user_telegram_chat_uidx").on(table.telegramChatId),
+  ]
+)
 
 export const session = sqliteTable(
   "session",

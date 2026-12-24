@@ -1,0 +1,24 @@
+# Everything the image builds itself, plus local secrets and caches.
+.git
+.tools
+node_modules
+**/node_modules
+**/dist
+**/.turbo
+**/*.tsbuildinfo
+data
+.env
+.env.*
+!.env.example
+*.log
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Unfinished local work that does not compile yet and nothing imports. Delete
+# these four lines once the application-submission feature is committed.
+apps/api/src/agent/applicant.ts
+apps/api/src/agent/apply-route.ts
+apps/api/src/agent/board-login.ts
+apps/api/src/agent/browser-apply.ts

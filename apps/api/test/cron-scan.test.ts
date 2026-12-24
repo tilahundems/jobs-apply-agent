@@ -24,9 +24,10 @@ function fakeJobs() {
   return {
     calls,
     jobs: {
-      ingest: async () => {
+      // A scheduled scan covers every workspace, one summary each.
+      ingestAll: async () => {
         calls.push(Date.now())
-        return summary
+        return [summary]
       },
     },
   }
@@ -83,7 +84,10 @@ test("the right secret runs one scan and returns its summary", async () => {
     assert.equal(response.status, 201)
     const body = (await response.json()) as { started: boolean }
     assert.equal(body.started, true)
-    assert.equal((body as { summary: IngestSummary }).summary.added, 3)
+    assert.equal(
+      (body as { summaries: IngestSummary[] }).summaries[0]?.added,
+      3
+    )
     assert.equal(calls.length, 1)
   } finally {
     env.CRON_SECRET = previous

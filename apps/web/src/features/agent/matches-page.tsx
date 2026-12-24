@@ -16,7 +16,7 @@ import { MatchRow } from "./match-row"
 import { matchesSearch } from "./matches-search"
 
 const STATUSES = [
-  { value: "", label: "All" },
+  { value: "", label: "Open" },
   { value: "new", label: "New" },
   { value: "prepared", label: "Written" },
   { value: "applied", label: "Applied" },
@@ -67,8 +67,8 @@ export function MatchesPage() {
     <div className="pt-8">
       <h1 className="text-2xl font-semibold tracking-tight">Matches</h1>
       <p className="mt-1.5 max-w-prose text-sm text-muted-foreground">
-        Everything the agent kept, newest scan first. The chips under each role
-        are the evidence behind its score.
+        Postings still open to act on, newest scan first. Applied and dismissed
+        ones stay out unless you pick their chip.
       </p>
 
       <div className="mt-6 flex flex-col gap-3 border-b border-border/60 pb-4 sm:flex-row sm:items-center">
@@ -144,8 +144,8 @@ export function MatchesPage() {
       {page.items.length === 0 ? (
         <p className="max-w-prose py-16 text-sm text-muted-foreground">
           {search || status
-            ? "No posting matches this search. Clear it to see everything the agent kept."
-            : "The agent has not kept anything yet. Scan your channels, or check that your profile's target titles match the work you want."}
+            ? "No posting matches this search. Clear it to see everything still open."
+            : "Nothing is open right now. Scan your channels; applied and dismissed postings are under their own chips."}
         </p>
       ) : (
         <>

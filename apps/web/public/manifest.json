@@ -1,6 +1,6 @@
 {
-  "short_name": "job-apply-agent",
-  "name": "job-apply-agent",
+  "short_name": "JobPilot",
+  "name": "JobPilot",
   "icons": [
     {
       "src": "favicon.svg",
@@ -10,6 +10,6 @@
   ],
   "start_url": ".",
   "display": "standalone",
-  "theme_color": "#000000",
+  "theme_color": "#4f46e5",
   "background_color": "#ffffff"
 }

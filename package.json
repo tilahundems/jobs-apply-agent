@@ -20,6 +20,7 @@
     "db:migrate": "turbo run migrate --filter=@et/db",
     "db:seed": "turbo run seed --filter=@et/api",
     "db:studio": "turbo run studio --filter=@et/db",
+    "db:push-local": "node libs/db/scripts/push-local-data.mjs",
     "test:integration": "pnpm build && node libs/db/scripts/test-database.mjs",
     "test:e2e": "pnpm build && node libs/db/scripts/test-database.mjs e2e",
     "web:preview": "pnpm --filter @et/web preview --port 3001",

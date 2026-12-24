@@ -12,8 +12,7 @@ import {
   UsersIcon,
 } from "lucide-react"
 import type * as React from "react"
-import symbolLogo from "@/assets/ethio-telecom-symbol.svg"
-import { BrandLogo } from "@/components/brand-logo"
+import { BrandLogo, BrandMark } from "@/components/brand-logo"
 import { NavMain } from "@/components/layout/nav-main"
 import { NavSecondary } from "@/components/layout/nav-secondary"
 import { NavUser } from "@/components/layout/nav-user"
@@ -123,13 +122,9 @@ export function AppSidebar({
               render={<Link to="/dashboard" />}
             >
               <span className="group-data-[collapsible=icon]:hidden">
-                <BrandLogo className="w-[150px] shrink-0" />
+                <BrandLogo className="shrink-0" />
               </span>
-              <img
-                src={symbolLogo}
-                alt="Ethio telecom"
-                className="hidden size-8 object-contain group-data-[collapsible=icon]:block"
-              />
+              <BrandMark className="hidden size-8 group-data-[collapsible=icon]:grid" />
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

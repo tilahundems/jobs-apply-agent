@@ -3,12 +3,18 @@ import {
   deadlineReminder,
   type JobStatus,
   jobPost,
+  member,
+  requiredOrganizationId,
+  SINGLE_TENANT_ID,
   tenantWhere,
+  user,
+  userRole,
 } from "@et/db"
 import { HttpStatus, Injectable, Logger } from "@nestjs/common"
 import {
   and,
   eq,
+  exists,
   gte,
   inArray,
   isNotNull,
@@ -112,16 +118,50 @@ export class RemindersService {
   private running = false
 
   /**
-   * Everyone a message goes to: the owner first, then any extra ids in
-   * TELEGRAM_ALLOWED_CHAT_IDS. A friend who has sent the bot a message and
-   * whose id is listed there gets the same closing-date warnings.
+   * The chats that hear about one workspace: the accounts that linked a chat
+   * in Profile, plus — on the install's own workspace — the owner's chat from
+   * TELEGRAM_CHAT_ID, so a fresh deploy still warns before anyone links one.
+   * The owner leads the list, which keeps reminder rows written before chats
+   * were tracked per account pointing at the right message.
    */
-  private get recipients() {
-    return telegramChatIds(env.TELEGRAM_CHAT_ID, env.TELEGRAM_ALLOWED_CHAT_IDS)
+  private async chatsFor(organizationId: string) {
+    const linked = await db
+      .select({ chatId: user.telegramChatId })
+      .from(member)
+      .innerJoin(user, eq(user.id, member.userId))
+      .where(
+        and(
+          eq(member.organizationId, organizationId),
+          // An account that is still waiting for approval gets nothing.
+          exists(
+            db
+              .select({ userId: userRole.userId })
+              .from(userRole)
+              .where(eq(userRole.userId, user.id))
+          )
+        )
+      )
+
+    const owner =
+      organizationId === SINGLE_TENANT_ID
+        ? telegramChatIds(env.TELEGRAM_CHAT_ID, env.TELEGRAM_ALLOWED_CHAT_IDS)
+        : []
+
+    return [
+      ...new Set([
+        ...owner,
+        ...linked.flatMap((row) => (row.chatId ? [row.chatId] : [])),
+      ]),
+    ]
+  }
+
+  /** The chat an old row without one belongs to: the owner's. */
+  private get legacyChat() {
+    return telegramChatIds(env.TELEGRAM_CHAT_ID)[0] ?? ""
   }
 
   get enabled() {
-    return Boolean(env.TELEGRAM_BOT_TOKEN && this.recipients.length > 0)
+    return Boolean(env.TELEGRAM_BOT_TOKEN)
   }
 
   async status() {
@@ -150,7 +190,10 @@ export class RemindersService {
       })
       .from(jobPost)
       .leftJoin(deadlineReminder, eq(deadlineReminder.jobPostId, jobPost.id))
-      .where(this.window(now, horizon))
+      // This list is shown to one workspace at a time, so it stays scoped.
+      .where(
+        and(tenantWhere(jobPost.organizationId), this.window(now, horizon))
+      )
       .orderBy(jobPost.deadlineAt)
       .limit(10)
 
@@ -171,10 +214,13 @@ export class RemindersService {
     )
   }
 
-  /** Postings that close inside the window and still need an answer. */
+  /**
+   * Postings that close inside the window and still need an answer. The job is
+   * deliberately not scoped: it reads every workspace and each posting is
+   * delivered only to its own workspace's chats.
+   */
   private window(now: Date, horizon: Date) {
     return and(
-      tenantWhere(jobPost.organizationId),
       isNotNull(jobPost.deadlineAt),
       gte(jobPost.deadlineAt, now),
       lte(jobPost.deadlineAt, horizon),
@@ -189,13 +235,16 @@ export class RemindersService {
    */
   async announceNew(rows: NewPosting[]) {
     if (!this.enabled || rows.length === 0) return 0
-    await this.send(formatNewJobs(rows))
+    const chats = await this.chatsFor(requiredOrganizationId())
+    await this.send(chats, formatNewJobs(rows))
     return rows.length
   }
 
   async sendTest() {
     this.assertEnabled()
+    const chats = await this.chatsFor(requiredOrganizationId())
     await this.send(
+      chats,
       [
         "<b>Closing-date reminders are on.</b>",
         `You will get a message ${env.DEADLINE_REMINDER_DAYS} day(s) before a posting closes.`,
@@ -215,15 +264,15 @@ export class RemindersService {
    * reminders were tracked per chat belong to the owner, who is listed first.
    */
   private async announced() {
-    const owner = this.recipients[0] ?? ""
     const rows = await db
       .select({
         jobPostId: deadlineReminder.jobPostId,
         chatId: deadlineReminder.chatId,
       })
       .from(deadlineReminder)
-      .where(tenantWhere(deadlineReminder.organizationId))
-    return new Set(rows.map((row) => `${row.jobPostId}|${row.chatId || owner}`))
+    return new Set(
+      rows.map((row) => `${row.jobPostId}|${row.chatId || this.legacyChat}`)
+    )
   }
 
   /** Messages every open posting that closes inside the reminder window. */
@@ -249,7 +298,6 @@ export class RemindersService {
         .from(jobPost)
         .where(this.window(now, horizon))
 
-      const chats = this.recipients
       const announced = force ? new Set<string>() : await this.announced()
 
       let sent = 0
@@ -257,7 +305,7 @@ export class RemindersService {
         const deadlineAt = row.deadlineAt
         if (!deadlineAt) continue
         const daysLeft = daysLeftUntil(deadlineAt, now)
-        for (const chatId of chats) {
+        for (const chatId of await this.chatsFor(row.organizationId)) {
           if (announced.has(`${row.id}|${chatId}`)) continue
           let messageId: number | null = null
           try {
@@ -315,19 +363,13 @@ export class RemindersService {
       })
       .from(deadlineReminder)
       .innerJoin(jobPost, eq(jobPost.id, deadlineReminder.jobPostId))
-      .where(
-        and(
-          tenantWhere(deadlineReminder.organizationId),
-          lt(jobPost.deadlineAt, new Date())
-        )
-      )
+      .where(lt(jobPost.deadlineAt, new Date()))
     if (rows.length === 0) return { cleared: 0 }
 
-    const owner = this.recipients[0] ?? ""
     for (const row of rows) {
       if (row.messageId === null) continue
       try {
-        await this.deleteMessage(row.chatId || owner, row.messageId)
+        await this.deleteMessage(row.chatId || this.legacyChat, row.messageId)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         this.logger.warn(`Earlier reminder kept: ${message}`)
@@ -347,9 +389,9 @@ export class RemindersService {
    * The same message to every chat. One blocked or removed chat must not stop
    * the others, so each delivery is reported on its own.
    */
-  private async send(text: string) {
+  private async send(chats: string[], text: string) {
     const sent: { chatId: string; messageId: number | null }[] = []
-    for (const chatId of this.recipients) {
+    for (const chatId of chats) {
       try {
         sent.push({ chatId, messageId: await this.sendTo(chatId, text) })
       } catch (error) {
@@ -382,7 +424,7 @@ export class RemindersService {
     if (this.enabled) return
     apiError(
       HttpStatus.BAD_REQUEST,
-      "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to send reminders"
+      "Set TELEGRAM_BOT_TOKEN, then link your chat in Profile to send reminders"
     )
   }
 }

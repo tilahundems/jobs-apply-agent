@@ -11,9 +11,9 @@ import { JobsService } from "./jobs.service.js"
 import { RemindersService } from "./reminders.service.js"
 
 /**
- * Reads the configured channels on an interval. Off unless
- * AGENT_INGEST_MINUTES is greater than zero, so a fresh checkout never starts
- * calling Telegram or the database on its own.
+ * Reads the configured channels on an interval, every
+ * AGENT_INGEST_MINUTES minute(s) and 5 by default. Setting it to 0 switches
+ * the loop off, so scans only happen when the button is pressed.
  *
  * Closing-date reminders run on their own timer because they must keep working
  * when scanning is disabled.
@@ -74,11 +74,15 @@ export class AgentScheduler implements OnModuleInit, OnModuleDestroy {
     if (this.running) return
     this.running = true
     try {
-      const summary = await this.jobs.ingest()
-      this.logger.log(
-        `Ingest finished: ${summary.added} new from ${summary.fetched} messages.`
-      )
-      for (const warning of summary.warnings) this.logger.warn(warning)
+      // One scan per account: each workspace has its own profile, channels
+      // and postings, so one account's settings never read for another.
+      const summaries = await this.jobs.ingestAll()
+      for (const summary of summaries) {
+        this.logger.log(
+          `Ingest finished: ${summary.added} new from ${summary.fetched} messages.`
+        )
+        for (const warning of summary.warnings) this.logger.warn(warning)
+      }
       // Announce anything newly ingested that already closes soon.
       await this.checkDeadlines()
     } catch (error) {
