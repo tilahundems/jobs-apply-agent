@@ -40,7 +40,7 @@ export function MatchesPage() {
   } = matchesSearch.useTableSearch()
   const { data: page } = useSuspenseQuery(jobPageQueryOptions(query))
   const status = rules.find((rule) => rule.field === "status")?.value ?? ""
-  const sort = query.sort ?? "createdAt:desc"
+  const sort = query.sort ?? "postedAt:desc"
 
   const [term, setTerm] = useState(search)
   useEffect(() => setTerm(search), [search])
@@ -67,8 +67,8 @@ export function MatchesPage() {
     <div className="pt-8">
       <h1 className="text-2xl font-semibold tracking-tight">Matches</h1>
       <p className="mt-1.5 max-w-prose text-sm text-muted-foreground">
-        Postings still open to act on, newest scan first. Applied and dismissed
-        ones stay out unless you pick their chip.
+        Postings still open to act on, newest posting first. Applied and
+        dismissed ones stay out unless you pick their chip.
       </p>
 
       <div className="mt-6 flex flex-col gap-3 border-b border-border/60 pb-4 sm:flex-row sm:items-center">
@@ -128,11 +128,11 @@ export function MatchesPage() {
           <Button
             size="sm"
             variant="ghost"
-            aria-pressed={sort === "createdAt:desc"}
-            onClick={() => setSorting([{ id: "createdAt", desc: true }])}
+            aria-pressed={sort === "postedAt:desc"}
+            onClick={() => setSorting([{ id: "postedAt", desc: true }])}
             className={cn(
               "text-muted-foreground",
-              sort === "createdAt:desc" && "bg-muted text-foreground"
+              sort === "postedAt:desc" && "bg-muted text-foreground"
             )}
           >
             <ClockIcon />

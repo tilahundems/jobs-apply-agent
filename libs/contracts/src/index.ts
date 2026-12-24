@@ -338,8 +338,8 @@ export const jobListQuerySchema = listQuerySchema({
   filterFields: ["title", "company", "channel", "status", "createdAt"],
   dateFields: ["createdAt"],
   sortFields: ["title", "company", "score", "postedAt", "createdAt"],
-  // Newest first, so a scan's findings are the first thing on the list.
-  defaultSort: "createdAt",
+  // Newest posting first, so the list opens on work that is still fresh.
+  defaultSort: "postedAt",
 })
 export type JobListQuery = z.output<typeof jobListQuerySchema>
 

@@ -53,6 +53,9 @@ import {
   fetchChannelPosts,
 } from "./telegram-source.js"
 
+/** How long one target title is searched before the next title takes a turn. */
+const LINKEDIN_TITLE_TURN_MS = 10 * 60 * 1000
+
 export type IngestSummary = {
   channels: number
   fetched: number
@@ -461,7 +464,19 @@ export class JobsService {
 
     const channels = profile.sources.channels
     const linkedIn = profile.sources.linkedIn ?? { keywords: "", location: "" }
-    const linkedInSearch = linkedIn.keywords.trim()
+    // The search words are the ones typed in Profile, else the target titles:
+    // one title per scan so each gets its turn without a burst of requests.
+    const titles = profile.preferences.titles
+      .map((title) => title.trim())
+      .filter(Boolean)
+    const turn = titles.length
+      ? Math.floor(Date.now() / LINKEDIN_TITLE_TURN_MS) % titles.length
+      : 0
+    const linkedInSearch = linkedIn.keywords.trim() || titles[turn] || ""
+    const linkedInPlace =
+      linkedIn.location.trim() ||
+      profile.preferences.locations[0]?.trim() ||
+      profile.location.trim()
     if (channels.length === 0 && !linkedInSearch) {
       apiError(
         HttpStatus.BAD_REQUEST,
@@ -529,7 +544,7 @@ export class JobsService {
     if (linkedInSearch) {
       const found = await fetchLinkedInJobs(
         linkedInSearch,
-        linkedIn.location,
+        linkedInPlace,
         profile.sources.messagesPerChannel
       )
       summary.warnings.push(...found.warnings)
@@ -540,14 +555,19 @@ export class JobsService {
           summary.fetched += 1
           continue
         }
-        const advert =
+        const detail =
           opened < LINKEDIN_MAX_DETAILS
             ? await fetchLinkedInDetail(post.key)
-            : ""
-        if (advert) opened += 1
+            : { text: "", closed: false }
+        // A posting that takes no more applications is not a lead.
+        if (detail.closed) {
+          summary.expired += 1
+          continue
+        }
+        if (detail.text) opened += 1
         await this.keep(
           post,
-          advert ? `${post.text}\n\n${advert}` : post.text,
+          detail.text ? `${post.text}\n\n${detail.text}` : post.text,
           profile,
           summary,
           fresh,

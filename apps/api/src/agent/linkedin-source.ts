@@ -33,7 +33,14 @@ const PAGE_SIZE = 10
 export const LINKEDIN_MAX_PAGES = 1
 
 /** Adverts read per scan, for the same reason. */
-export const LINKEDIN_MAX_DETAILS = 6
+export const LINKEDIN_MAX_DETAILS = 4
+
+/**
+ * A posting older than this is not worth an application: the search asks
+ * LinkedIn for the last 30 days, and the cards are checked against the same
+ * limit in case the site ignores the filter.
+ */
+export const LINKEDIN_MAX_AGE_DAYS = 30
 
 /** A pause between adverts, so six reads do not look like a burst. */
 const DETAIL_DELAY_MS = 1_200
@@ -111,6 +118,13 @@ export function parseLinkedInDetail(html: string) {
   return plainText(body)
 }
 
+/** LinkedIn says this on an advert that takes no more applications. */
+const CLOSED_RE = /no longer accepting applications/i
+
+export function linkedInAdvertClosed(html: string) {
+  return CLOSED_RE.test(html)
+}
+
 async function get(url: string) {
   return await fetch(url, {
     headers: {
@@ -129,20 +143,28 @@ export function linkedInJobId(key: string) {
     : ""
 }
 
-export async function fetchLinkedInDetail(key: string) {
+export type LinkedInDetail = { text: string; closed: boolean }
+
+export async function fetchLinkedInDetail(
+  key: string
+): Promise<LinkedInDetail> {
   const id = linkedInJobId(key)
-  if (!id) return ""
+  if (!id) return { text: "", closed: false }
   await new Promise((resolve) => setTimeout(resolve, DETAIL_DELAY_MS))
   try {
     const response = await get(
       `https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/${encodeURIComponent(id)}`
     )
-    if (!response.ok) return ""
-    return parseLinkedInDetail(await response.text())
+    if (!response.ok) return { text: "", closed: false }
+    const html = await response.text()
+    return {
+      text: parseLinkedInDetail(html),
+      closed: linkedInAdvertClosed(html),
+    }
   } catch {
     // The card text still describes the posting, so a refused advert is not a
     // reason to drop it.
-    return ""
+    return { text: "", closed: false }
   }
 }
 
@@ -161,6 +183,7 @@ export async function fetchLinkedInJobs(
   const posts: ChannelPost[] = []
   const warnings: string[] = []
   const wanted = Math.min(limit, LINKEDIN_MAX_PAGES * PAGE_SIZE)
+  const oldest = Date.now() - LINKEDIN_MAX_AGE_DAYS * 24 * 60 * 60 * 1000
 
   for (
     let page = 0;
@@ -170,6 +193,8 @@ export async function fetchLinkedInJobs(
     const params = new URLSearchParams({
       keywords: search,
       location: location.trim(),
+      // LinkedIn's own "past month" filter, in seconds.
+      f_TPR: `r${LINKEDIN_MAX_AGE_DAYS * 24 * 60 * 60}`,
       start: String(page * PAGE_SIZE),
     })
 
@@ -186,7 +211,9 @@ export async function fetchLinkedInJobs(
         break
       }
 
-      const found = parseLinkedInPage(await response.text())
+      const found = parseLinkedInPage(await response.text()).filter(
+        (post) => post.postedAt === null || post.postedAt.getTime() >= oldest
+      )
       if (found.length === 0) break
       posts.push(...found)
     } catch (error) {

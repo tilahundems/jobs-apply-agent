@@ -610,7 +610,7 @@ export function ProfilePage() {
           </Field>
           <Field
             label="LinkedIn search"
-            hint="Words to search on LinkedIn, like software engineer. Leave it empty to read Telegram only."
+            hint="Words to search on LinkedIn. Leave it empty to use your target titles: one title is searched per scan. Only postings from the last 30 days are kept."
           >
             <Input
               value={form.linkedInKeywords}
@@ -621,7 +621,7 @@ export function ProfilePage() {
           </Field>
           <Field
             label="LinkedIn place"
-            hint="Optional. A city or country, like Ethiopia or Remote."
+            hint="Optional. A city or country, like Ethiopia or Remote. Empty uses your preferred location."
           >
             <Input
               value={form.linkedInLocation}
