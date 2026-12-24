@@ -72,7 +72,11 @@ jobs:
                 *) echo "::warning::Scan endpoint answered HTTP $code." ;;
               esac
             fi
-            [ "$(date +%s)" -lt "$end" ] && sleep 600
+            # Do not sleep past the end of the window, so a short window
+            # hands over on time.
+            left=$(( end - $(date +%s) ))
+            if [ "$left" -gt 600 ]; then left=600; fi
+            if [ "$left" -gt 1 ]; then sleep "$left"; fi
           done
           echo "Loop window ended. Starting the next scan window."
 
