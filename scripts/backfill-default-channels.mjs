@@ -36,12 +36,15 @@ const run = async (sql, args = []) => {
   if (first?.type === "error") throw new Error(first.error.message)
   const cols = first.response.result.cols.map((column) => column.name)
   return first.response.result.rows.map((row) =>
-    Object.fromEntries(row.map((value, index) => [cols[index], value.value ?? value.type]))
+    Object.fromEntries(
+      row.map((value, index) => [cols[index], value.value ?? value.type])
+    )
   )
 }
 
 const toValue = (value) => {
-  if (typeof value === "number") return { type: "integer", value: String(value) }
+  if (typeof value === "number")
+    return { type: "integer", value: String(value) }
   return { type: "text", value: String(value) }
 }
 
