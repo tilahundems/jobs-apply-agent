@@ -2,21 +2,22 @@ name: Scan channels
 on:
   schedule:
     # Backup only. GitHub's timer drifts by hours, so the job below loops on its
-    # own and the "Scan restart" workflow starts the next run when this ends.
+    # own and starts the next run itself when this one ends.
     - cron: "*/30 * * * *"
   workflow_dispatch:
-  workflow_run:
-    workflows: ["Scan restart"]
-    types:
-      - completed
+    inputs:
+      hours:
+        description: "How long this scan window runs before it starts the next one."
+        required: false
+        default: "5.5"
 concurrency:
   group: scan-channels
   cancel-in-progress: false
+permissions:
+  actions: write
 jobs:
   scan:
     runs-on: ubuntu-latest
-    # Chain only after a run that succeeded, so a broken config cannot spin.
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     # GitHub cuts a hosted job at 6 hours. The loop runs for 5.5 hours and the
     # next run starts at once when this one ends.
     timeout-minutes: 350
@@ -40,15 +41,17 @@ jobs:
           exit "$missing"
 
       # Also wakes a sleeping free instance, which runs no timers of its own.
-      # This repeats every 10 minutes for 5.5 hours, then "Scan restart" starts
+      # This repeats every 10 minutes for the window, then the last step starts
       # the next run.
       - name: Scan every 10 minutes
         env:
           API_URL: ${{ secrets.API_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          HOURS: ${{ inputs.hours || '5.5' }}
         run: |
           url="${API_URL%/}/api/v1/cron/scan"
-          end=$(( $(date +%s) + 5 * 3600 + 30 * 60 ))
+          seconds=$(awk -v h="$HOURS" 'BEGIN { printf "%d", h * 3600 }')
+          end=$(( $(date +%s) + seconds ))
           while [ "$(date +%s)" -lt "$end" ]; do
             body=$(mktemp)
             if ! code=$(curl -sS --max-time 300 --retry 2 --retry-delay 10 \
@@ -71,4 +74,27 @@ jobs:
             fi
             [ "$(date +%s)" -lt "$end" ] && sleep 600
           done
-          echo "Loop window ended. The next run starts from the restart workflow."
+          echo "Loop window ended. Starting the next scan window."
+
+      # A workflow cannot start itself through `workflow_run` again and again:
+      # GitHub stops that chain after a few levels, which left the scan stopped
+      # once before. Dispatching through the API is allowed with the job token
+      # and always counts as the first level, so this run keeps working.
+      - name: Start the next scan window
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          code=$(curl -sS --max-time 60 --retry 3 --retry-delay 15 \
+            -o /tmp/next.json -w "%{http_code}" \
+            -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/actions/workflows/scan.yml/dispatches" \
+            -d '{"ref":"main"}')
+          echo "Start next window: HTTP $code"
+          if [ "$code" != "204" ]; then
+            cat /tmp/next.json
+            echo "::error::Could not start the next scan window."
+            exit 1
+          fi
