@@ -22,6 +22,7 @@ import {
   inArray,
   lt,
   max,
+  ne,
   notInArray,
   or,
   type SQL,
@@ -452,6 +453,36 @@ export class JobsService {
   }
 
   /**
+   * Drops postings below the profile's current threshold. Raising the minimum
+   * must remove the weaker postings an earlier, lower threshold let in; applied
+   * ones stay as a record of what the user sent.
+   */
+  async dropBelowThreshold(minScore: number) {
+    if (minScore <= 0) return { dropped: 0 }
+
+    const dropped = await db
+      .delete(jobPost)
+      .where(
+        and(
+          tenantWhere(jobPost.organizationId),
+          lt(jobPost.score, minScore),
+          ne(jobPost.status, "applied")
+        )
+      )
+      .returning({ id: jobPost.id })
+    if (dropped.length === 0) return { dropped: 0 }
+
+    await db.delete(deadlineReminder).where(
+      inArray(
+        deadlineReminder.jobPostId,
+        dropped.map((row) => row.id)
+      )
+    )
+
+    return { dropped: dropped.length }
+  }
+
+  /**
    * Reads every configured channel and stores the postings that score at or
    * above the profile threshold. Safe to run repeatedly: duplicates are ignored
    * by the (organization, external key) index.
@@ -498,6 +529,9 @@ export class JobsService {
     // from the profile leaves with its postings on the next scan as well as
     // when the profile is saved.
     await this.dropUnwatched(channels, Boolean(linkedInSearch))
+    // A threshold raised since the last scan also clears the postings it kept
+    // under the old, lower value.
+    await this.dropBelowThreshold(profile.preferences.minMatchScore)
 
     // A posting that closed is not a lead. Clear the stored ones before reading
     // channels again, so the list never keeps work that cannot be applied to.

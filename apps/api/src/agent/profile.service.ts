@@ -95,6 +95,9 @@ export class ProfileService {
         input.sources.channels,
         Boolean(input.sources.linkedIn?.keywords.trim())
       )
+      // Raising the minimum match score removes the postings that only cleared
+      // the old, lower value.
+      await this.jobs.dropBelowThreshold(input.preferences.minMatchScore)
     }
 
     await this.audit?.record({
